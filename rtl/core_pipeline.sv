@@ -18,9 +18,10 @@
 //   FORWARDING  1 = full forwarding, 0 = stall on every RAW hazard
 //   BPRED       1 = 2-bit BHT + BTB, 0 = static predict-not-taken
 //
-// The memory interface is the same as core_single_cycle (combinational
-// reads), so both cores share the same test bench. Phase 3 puts the data
-// cache behind dmem_* and adds a stall input.
+// Memory: instruction reads are combinational. Data reads are combinational
+// on a cache hit. dmem_stall (from the data cache, or tied to 0 with ideal
+// memory) freezes every stage while a miss is serviced: no register moves,
+// no predictor update, no register-file write.
 
 module core_pipeline #(
   parameter logic [31:0] RESET_PC   = 32'h0000_0000,
@@ -39,12 +40,16 @@ module core_pipeline #(
   output logic [3:0]  dmem_wstrb,
   output logic [31:0] dmem_wdata,
   input  logic [31:0] dmem_rdata,
+  input  logic        dmem_stall,      // freeze the whole pipeline
 
   output logic        illegal_instr,   // an illegal instruction reached WB
   output logic [31:0] instret          // instructions retired
 );
 
   `include "rv32i_defs.svh"
+
+  logic freeze;
+  assign freeze = dmem_stall;
 
   // Hazard-control signals (driven further down)
   logic        stall_fd, bubble_e, flush_fd, load_use, raw_stall;
@@ -80,6 +85,7 @@ module core_pipeline #(
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)            pc_f <= RESET_PC;
+    else if (freeze)       pc_f <= pc_f;
     else if (mispredict_e) pc_f <= actual_npc_e;     // redirect
     else if (!stall_fd)    pc_f <= pred_npc_f;
   end
@@ -94,6 +100,8 @@ module core_pipeline #(
       instr_d    <= NOP;
       pc_d       <= 32'b0;
       pred_npc_d <= 32'b0;
+    end else if (freeze) begin
+      // hold
     end else if (flush_fd) begin          // squash the wrong-path instruction
       valid_d    <= 1'b0;
       instr_d    <= NOP;
@@ -158,7 +166,7 @@ module core_pipeline #(
     .rs2_addr (rs2_d),
     .rs1_data (rf_rs1),
     .rs2_data (rf_rs2),
-    .we       (reg_we_w),
+    .we       (reg_we_w && !freeze),   // write once, when WB advances
     .rd_addr  (rd_w),
     .rd_data  (rd_data_w)
   );
@@ -186,6 +194,8 @@ module core_pipeline #(
       is_branch_e <= 1'b0; is_jal_e <= 1'b0; is_jalr_e <= 1'b0;
       illegal_e <= 1'b0;
       rd_e <= 5'b0; rs1_e <= 5'b0; rs2_e <= 5'b0;
+    end else if (freeze) begin
+      // hold
     end else if (bubble_e) begin
       // bubble: same as a NOP, nothing is written anywhere
       valid_e   <= 1'b0;
@@ -211,7 +221,7 @@ module core_pipeline #(
   // Datapath fields need no reset or bubble: the control bits above make
   // a bubble harmless whatever these hold.
   always_ff @(posedge clk) begin
-    if (!bubble_e) begin
+    if (!freeze && !bubble_e) begin
       pc_e       <= pc_d;
       pred_npc_e <= pred_npc_d;
       rs1_val_e  <= rs1_val_d;
@@ -309,7 +319,7 @@ module core_pipeline #(
   assign mispredict_e = valid_e && (actual_npc_e != pred_npc_e);
 
   // Train the predictor with every branch and JAL that resolves
-  assign bp_upd_en     = is_branch_e || is_jal_e;
+  assign bp_upd_en     = (is_branch_e || is_jal_e) && !freeze;
   assign bp_upd_pc     = pc_e;
   assign bp_upd_taken  = taken_e;
   assign bp_upd_target = target_e;
@@ -335,7 +345,7 @@ module core_pipeline #(
     if (!rst_n) begin
       valid_m <= 1'b0; reg_we_m <= 1'b0; mem_re_m <= 1'b0; mem_we_m <= 1'b0;
       illegal_m <= 1'b0; rd_m <= 5'b0;
-    end else begin
+    end else if (!freeze) begin
       valid_m   <= valid_e;
       reg_we_m  <= reg_we_e;
       mem_re_m  <= mem_re_e;
@@ -346,11 +356,13 @@ module core_pipeline #(
   end
 
   always_ff @(posedge clk) begin
-    alu_y_m      <= alu_y_e;
-    pc4_m        <= pc4_e;
-    store_data_m <= rs2_fwd;        // forwarded store data
-    wb_sel_m     <= wb_sel_e;
-    funct3_m     <= funct3_e;
+    if (!freeze) begin
+      alu_y_m      <= alu_y_e;
+      pc4_m        <= pc4_e;
+      store_data_m <= rs2_fwd;        // forwarded store data
+      wb_sel_m     <= wb_sel_e;
+      funct3_m     <= funct3_e;
+    end
   end
 
   // =================================================================
@@ -380,7 +392,7 @@ module core_pipeline #(
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       valid_w <= 1'b0; reg_we_w <= 1'b0; illegal_w <= 1'b0; rd_w <= 5'b0;
-    end else begin
+    end else if (!freeze) begin
       valid_w   <= valid_m;
       reg_we_w  <= reg_we_m;
       illegal_w <= illegal_m;
@@ -388,7 +400,7 @@ module core_pipeline #(
     end
   end
 
-  always_ff @(posedge clk) rd_data_w <= result_m;
+  always_ff @(posedge clk) if (!freeze) rd_data_w <= result_m;
 
   // =================================================================
   // WB  (the register write happens inside u_rf)
@@ -397,7 +409,7 @@ module core_pipeline #(
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n)       instret <= 32'd0;
-    else if (valid_w) instret <= instret + 32'd1;
+    else if (valid_w && !freeze) instret <= instret + 32'd1;
   end
 
   // ---------------- performance counters (read by the test bench) ----------------
@@ -406,7 +418,7 @@ module core_pipeline #(
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       cnt_load_use <= 0; cnt_raw_stall <= 0; cnt_mispredict <= 0; cnt_branches <= 0;
-    end else begin
+    end else if (!freeze) begin
       if (load_use)                 cnt_load_use   <= cnt_load_use + 1;
       if (raw_stall)                cnt_raw_stall  <= cnt_raw_stall + 1;
       if (mispredict_e)             cnt_mispredict <= cnt_mispredict + 1;

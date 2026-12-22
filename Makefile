@@ -33,16 +33,25 @@ RTL := rtl/alu.sv \
        rtl/forwarding_unit.sv \
        rtl/hazard_unit.sv \
        rtl/branch_pred.sv \
-       rtl/core_pipeline.sv
+       rtl/core_pipeline.sv \
+       rtl/l1_dcache.sv \
+       rtl/cpu_top.sv
 
 TOP ?= core_pipeline
 
-# Core configurations: single-cycle, plus the pipeline with forwarding (FWD)
-# and branch prediction (BP) each switched on or off.
-CONFIGS := single nofwd_nobp fwd_nobp nofwd_bp fwd_bp
-CORE    ?= fwd_bp
+# Configurations
+#   single                      single-cycle core, ideal memory
+#   {no}fwd_{no}bp              5-stage core with forwarding / branch prediction
+#                               switched on or off, ideal memory
+#   nocache                     5-stage (fwd+bp), every data access goes to a
+#                               10-cycle main memory
+#   cache                       5-stage (fwd+bp) + 1 KB L1 data cache in front of
+#                               the 10-cycle memory
+CONFIGS := single nofwd_nobp fwd_nobp nofwd_bp fwd_bp nocache cache
+CORE    ?= cache
 
 cfg_flags = $(if $(filter single,$(1)),,-DPIPELINE \
+            $(if $(filter nocache cache,$(1)),-DDCACHE -Ptb_core.CACHE_EN=$(if $(filter cache,$(1)),1,0)) \
             -Ptb_core.FWD=$(if $(findstring nofwd,$(1)),0,1) \
             -Ptb_core.BP=$(if $(findstring nobp,$(1)),0,1))
 
@@ -66,7 +75,7 @@ $(RVTESTS_DIR)/isa/rv32ui/add.S:
 	git clone --depth 1 https://github.com/riscv-software-src/riscv-tests.git $(RVTESTS_DIR)
 
 # ---------------- simulators ----------------
-SIM_SRC := rtl/rv32i_defs.svh $(RTL) tb/mem_model.sv tb/tb_core.sv
+SIM_SRC := rtl/rv32i_defs.svh $(RTL) tb/mem_model.sv tb/main_mem.sv tb/tb_core.sv
 
 $(BUILD)/sim_%.vvp: $(SIM_SRC) | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -s tb_core $(call cfg_flags,$*) -o $@ $(filter %.sv,$^)
@@ -79,9 +88,14 @@ $(BUILD)/tb_alu.vvp: rtl/rv32i_defs.svh rtl/alu.sv tb/tb_alu.sv | $(BUILD)
 $(BUILD)/tb_regfile.vvp: rtl/regfile.sv tb/tb_regfile.sv | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $(filter %.sv,$^)
 
-unit: $(BUILD)/tb_alu.vvp $(BUILD)/tb_regfile.vvp
+$(BUILD)/tb_dcache_%.vvp: rtl/l1_dcache.sv tb/main_mem.sv tb/tb_dcache.sv | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -s tb_dcache -Ptb_dcache.CACHE_EN=$* -o $@ $^
+
+unit: $(BUILD)/tb_alu.vvp $(BUILD)/tb_regfile.vvp $(BUILD)/tb_dcache_1.vvp $(BUILD)/tb_dcache_0.vvp
 	$(VVP) -n $(BUILD)/tb_alu.vvp
 	$(VVP) -n $(BUILD)/tb_regfile.vvp
+	$(VVP) -n $(BUILD)/tb_dcache_1.vvp
+	$(VVP) -n $(BUILD)/tb_dcache_0.vvp
 
 # ---------------- test programs ----------------
 $(BUILD)/tests/%.elf: $(RVTESTS_DIR)/isa/rv32ui/%.S sw/env/riscv_test.h sw/link.ld | $(BUILD)/tests
