@@ -1,8 +1,10 @@
-# Makefile - RV32I core, Phase 1 (single-cycle)
+# Makefile - RV32I core
 #
 #   make unit        ALU and register-file unit tests
-#   make test        build and run the official rv32ui riscv-tests
-#   make run T=add   run one test (add VCD=1 for waveforms, TRACE=1 for a trace)
+#   make test        run the official rv32ui riscv-tests on every core configuration
+#   make run T=add   run one test (CORE=single|nofwd_nobp|fwd_nobp|nofwd_bp|fwd_bp,
+#                    default fwd_bp; add VCD=1 for waveforms, TRACE=1 for a trace)
+#   make bench       CPI table for the benchmarks on every configuration
 #   make lint        Verilator lint with all warnings on
 #   make synth       Yosys generic synthesis + cell count
 #   make clean
@@ -27,9 +29,22 @@ RTL := rtl/alu.sv \
        rtl/decoder.sv \
        rtl/branch_comp.sv \
        rtl/lsu.sv \
-       rtl/core_single_cycle.sv
+       rtl/core_single_cycle.sv \
+       rtl/forwarding_unit.sv \
+       rtl/hazard_unit.sv \
+       rtl/branch_pred.sv \
+       rtl/core_pipeline.sv
 
-TOP := core_single_cycle
+TOP ?= core_pipeline
+
+# Core configurations: single-cycle, plus the pipeline with forwarding (FWD)
+# and branch prediction (BP) each switched on or off.
+CONFIGS := single nofwd_nobp fwd_nobp nofwd_bp fwd_bp
+CORE    ?= fwd_bp
+
+cfg_flags = $(if $(filter single,$(1)),,-DPIPELINE \
+            -Ptb_core.FWD=$(if $(findstring nofwd,$(1)),0,1) \
+            -Ptb_core.BP=$(if $(findstring nobp,$(1)),0,1))
 
 # fence_i needs self-modifying code (writable instruction memory);
 # ma_data tests misaligned access, which this core does not support.
@@ -42,8 +57,8 @@ CFLAGS := -march=rv32i -mabi=ilp32 -static -nostdlib -nostartfiles -Wl,--no-warn
 IVFLAGS := -g2012 -Wall -Wno-timescale -Wno-sensitivity-entire-vector -I rtl
 
 .SECONDARY:
-.PHONY: all unit test run lint synth riscv-tests clean
-all: unit test
+.PHONY: all unit test run bench lint synth riscv-tests clean
+all: unit test bench
 
 # ---------------- fetch the official tests ----------------
 riscv-tests: $(RVTESTS_DIR)/isa/rv32ui/add.S
@@ -51,8 +66,12 @@ $(RVTESTS_DIR)/isa/rv32ui/add.S:
 	git clone --depth 1 https://github.com/riscv-software-src/riscv-tests.git $(RVTESTS_DIR)
 
 # ---------------- simulators ----------------
-$(BUILD)/sim_core.vvp: rtl/rv32i_defs.svh $(RTL) tb/mem_model.sv tb/tb_core.sv | $(BUILD)
-	$(IVERILOG) $(IVFLAGS) -o $@ $(filter %.sv,$^)
+SIM_SRC := rtl/rv32i_defs.svh $(RTL) tb/mem_model.sv tb/tb_core.sv
+
+$(BUILD)/sim_%.vvp: $(SIM_SRC) | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -s tb_core $(call cfg_flags,$*) -o $@ $(filter %.sv,$^)
+
+SIMS := $(addprefix $(BUILD)/sim_,$(addsuffix .vvp,$(CONFIGS)))
 
 $(BUILD)/tb_alu.vvp: rtl/rv32i_defs.svh rtl/alu.sv tb/tb_alu.sv | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $(filter %.sv,$^)
@@ -75,29 +94,49 @@ $(BUILD)/tests/%.hex: $(BUILD)/tests/%.elf scripts/bin2hex.py
 
 HEXES := $(addprefix $(BUILD)/tests/,$(addsuffix .hex,$(TESTS)))
 
-test: riscv-tests $(BUILD)/sim_core.vvp $(HEXES)
-	@pass=0; fail=0; \
-	for t in $(TESTS); do \
-	  r=$$($(VVP) -n $(BUILD)/sim_core.vvp +HEX=$(BUILD)/tests/$$t.hex | grep -E "PASS|FAIL"); \
-	  printf "  %-8s %s\n" $$t "$$r"; \
-	  case "$$r" in PASS*) pass=$$((pass+1));; *) fail=$$((fail+1));; esac; \
+test: riscv-tests $(SIMS) $(HEXES)
+	@fail=0; \
+	for c in $(CONFIGS); do \
+	  p=0; f=0; bad=""; \
+	  for t in $(TESTS); do \
+	    r=$$($(VVP) -n $(BUILD)/sim_$$c.vvp +HEX=$(BUILD)/tests/$$t.hex | grep -E "^(PASS|FAIL)" | head -1); \
+	    case "$$r" in PASS*) p=$$((p+1));; *) f=$$((f+1)); bad="$$bad $$t";; esac; \
+	  done; \
+	  printf "  %-11s %2d passed, %d failed%s\n" $$c $$p $$f "$${bad:+  ($$bad )}"; \
+	  fail=$$((fail+f)); \
 	done; \
-	echo "----------------------------------------"; \
-	echo "  $$pass passed, $$fail failed"; \
 	test $$fail -eq 0
 
-run: $(BUILD)/sim_core.vvp $(BUILD)/tests/$(T).hex
-	$(VVP) -n $(BUILD)/sim_core.vvp +HEX=$(BUILD)/tests/$(T).hex $(if $(VCD),+VCD) $(if $(TRACE),+TRACE)
+run: $(BUILD)/sim_$(CORE).vvp $(BUILD)/tests/$(T).hex
+	$(VVP) -n $(BUILD)/sim_$(CORE).vvp +HEX=$(BUILD)/tests/$(T).hex $(if $(VCD),+VCD) $(if $(TRACE),+TRACE)
+
+# ---------------- C benchmarks ----------------
+BENCHES := sort crc32 listwalk dot
+
+BCFLAGS := -O2 -march=rv32i -mabi=ilp32 -static -nostdlib -nostartfiles \
+           -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
+           -Wl,--no-warn-rwx-segments -T sw/link.ld -I sw/bench
+
+$(BUILD)/bench/%.elf: sw/bench/%.c sw/bench/crt0.S sw/bench/bench.h sw/bench/expected.h sw/link.ld | $(BUILD)/bench
+	$(CC) $(BCFLAGS) sw/bench/crt0.S $< -o $@
+
+$(BUILD)/bench/%.hex: $(BUILD)/bench/%.elf scripts/bin2hex.py
+	$(OBJCOPY) -O binary $< $(@:.hex=.bin)
+	$(PYTHON) scripts/bin2hex.py $(@:.hex=.bin) $@
+	$(OBJDUMP) -d $< > $(@:.hex=.dump)
+
+bench: $(SIMS) $(addprefix $(BUILD)/bench/,$(addsuffix .hex,$(BENCHES)))
+	@$(PYTHON) scripts/bench_table.py $(BUILD) $(BENCHES)
 
 # ---------------- static checks ----------------
 lint:
 	verilator --lint-only -Wall -Irtl --top-module $(TOP) $(RTL)
 
 synth: | $(BUILD)
-	yosys -q -p "read_verilog -sv -I rtl $(RTL); synth -top $(TOP); tee -o $(BUILD)/synth_stat.txt stat"
-	@tail -n 40 $(BUILD)/synth_stat.txt
+	yosys -q -p "read_verilog -sv -I rtl $(RTL); synth -top $(TOP); tee -o $(BUILD)/synth_$(TOP).txt stat"
+	@tail -n 40 $(BUILD)/synth_$(TOP).txt
 
-$(BUILD) $(BUILD)/tests:
+$(BUILD) $(BUILD)/tests $(BUILD)/bench:
 	mkdir -p $@
 
 clean:

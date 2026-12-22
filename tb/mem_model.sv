@@ -36,13 +36,26 @@ module mem_model #(
     end
   end
 
+  // Load the image word by word ($readmemh warns when the file is smaller
+  // than the memory, which it always is here).
   initial begin
     string hexfile;
+    int fd, n, words;
+    logic [31:0] w;
     for (int i = 0; i < WORDS; i++) mem[i] = 32'h0;
-    if ($value$plusargs("HEX=%s", hexfile)) begin
-      $readmemh(hexfile, mem);
-    end else begin
+    if (!$value$plusargs("HEX=%s", hexfile)) begin
       $display("mem_model: no +HEX=<file> given, memory is empty");
+    end else begin
+      fd = $fopen(hexfile, "r");
+      if (fd == 0) $fatal(1, "mem_model: cannot open %s", hexfile);
+      words = 0;
+      n = $fscanf(fd, "%h\n", w);
+      while (n == 1 && words < WORDS) begin
+        mem[words] = w;
+        words++;
+        n = $fscanf(fd, "%h\n", w);
+      end
+      $fclose(fd);
     end
   end
 

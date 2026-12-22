@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Run every benchmark on every core configuration and print a CPI table.
+
+usage: bench_table.py <build_dir> <bench1> [bench2 ...]
+Expects <build_dir>/sim_<config>.vvp and <build_dir>/bench/<bench>.hex.
+Writes the full results to <build_dir>/bench_results.csv as well.
+"""
+
+import re
+import subprocess
+import sys
+
+CONFIGS = [
+    ("single",     "single-cycle"),
+    ("nofwd_nobp", "5-stage, no fwd, no BP"),
+    ("fwd_nobp",   "5-stage, fwd, no BP"),
+    ("nofwd_bp",   "5-stage, no fwd, BHT+BTB"),
+    ("fwd_bp",     "5-stage, fwd, BHT+BTB"),
+]
+
+RESULT = re.compile(r"^(PASS|FAIL)\s+cycles=(\d+) instr=(\d+) CPI=([\d.]+)")
+STATS = re.compile(r"^STATS load_use=(\d+) raw_stall=(\d+) mispredict=(\d+) control=(\d+)")
+
+
+def run(build: str, cfg: str, bench: str) -> dict:
+    out = subprocess.run(
+        ["vvp", "-n", f"{build}/sim_{cfg}.vvp", f"+HEX={build}/bench/{bench}.hex",
+         "+MAXCYC=2000000"],
+        capture_output=True, text=True).stdout
+    r = {"ok": False, "cycles": 0, "instr": 0, "cpi": 0.0,
+         "load_use": 0, "raw_stall": 0, "mispredict": 0, "control": 0}
+    for line in out.splitlines():
+        if m := RESULT.match(line):
+            r.update(ok=m[1] == "PASS", cycles=int(m[2]), instr=int(m[3]), cpi=float(m[4]))
+        if m := STATS.match(line):
+            r.update(load_use=int(m[1]), raw_stall=int(m[2]),
+                     mispredict=int(m[3]), control=int(m[4]))
+    return r
+
+
+def main() -> None:
+    build, benches = sys.argv[1], sys.argv[2:]
+    results = {(b, c): run(build, c, b) for b in benches for c, _ in CONFIGS}
+
+    # CPI table
+    width = max(len(name) for _, name in CONFIGS)
+    print(f"\nCPI (lower is better; single-cycle is always 1.000)\n")
+    print(f"  {'configuration':<{width}}  " + "  ".join(f"{b:>9}" for b in benches))
+    for cfg, name in CONFIGS:
+        cells = []
+        for b in benches:
+            r = results[(b, cfg)]
+            cells.append(f"{r['cpi']:9.3f}" if r["ok"] else f"{'FAIL':>9}")
+        print(f"  {name:<{width}}  " + "  ".join(cells))
+
+    # where the lost cycles go, for the best configuration
+    print(f"\nWhere the extra cycles go (5-stage, fwd, BHT+BTB)\n")
+    print(f"  {'benchmark':<9}  {'instr':>7}  {'cycles':>7}  {'load-use':>8}  "
+          f"{'mispredicts':>11}  {'of control':>10}  {'BP accuracy':>11}")
+    for b in benches:
+        r = results[(b, "fwd_bp")]
+        acc = 100.0 * (1 - r["mispredict"] / r["control"]) if r["control"] else 0.0
+        print(f"  {b:<9}  {r['instr']:>7}  {r['cycles']:>7}  {r['load_use']:>8}  "
+              f"{r['mispredict']:>11}  {r['control']:>10}  {acc:>10.1f}%")
+
+    # sanity: the same program must retire the same instructions on every core
+    problems = [b for b in benches
+                if len({results[(b, c)]["instr"] for c, _ in CONFIGS}) != 1
+                or not all(results[(b, c)]["ok"] for c, _ in CONFIGS)]
+    print()
+    if problems:
+        print(f"  PROBLEM: failed or mismatched instruction counts: {', '.join(problems)}")
+    else:
+        print("  All benchmarks passed on every configuration, with identical "
+              "instruction counts.")
+
+    with open(f"{build}/bench_results.csv", "w") as f:
+        f.write("benchmark,config,pass,cycles,instr,cpi,load_use,raw_stall,mispredict,control\n")
+        for (b, c), r in results.items():
+            f.write(f"{b},{c},{int(r['ok'])},{r['cycles']},{r['instr']},{r['cpi']},"
+                    f"{r['load_use']},{r['raw_stall']},{r['mispredict']},{r['control']}\n")
+    print(f"  Full results: {build}/bench_results.csv\n")
+    sys.exit(1 if problems else 0)
+
+
+if __name__ == "__main__":
+    main()

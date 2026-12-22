@@ -11,4 +11,5 @@ SECTIONS
   .data      : { *(.data*) *(.sdata*) *(.rodata*) *(.srodata*) }
   .bss       : { *(.bss*) *(.sbss*) }
   _end = .;
+  _stack_top = 0x00010000;   /* top of the 64 KB RAM; the stack grows down */
 }

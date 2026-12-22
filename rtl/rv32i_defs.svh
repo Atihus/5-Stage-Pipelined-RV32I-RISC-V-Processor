@@ -65,6 +65,15 @@
   localparam logic [1:0] WB_PC4 = 2'd2;
 
   // ---------------------------------------------------------------
+  // Forwarding selects (pipeline only)
+  // ---------------------------------------------------------------
+  localparam logic [1:0] FWD_NONE = 2'd0;
+  localparam logic [1:0] FWD_MEM  = 2'd1;
+  localparam logic [1:0] FWD_WB   = 2'd2;
+
+  localparam logic [31:0] NOP = 32'h0000_0013;   // addi x0, x0, 0
+
+  // ---------------------------------------------------------------
   // funct3 for branches
   // ---------------------------------------------------------------
   localparam logic [2:0] F3_BEQ  = 3'b000;
