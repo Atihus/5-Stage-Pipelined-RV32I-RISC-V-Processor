@@ -3,10 +3,13 @@
 // clock, so CPI = 1 and the clock period is set by the longest path
 // (fetch -> decode -> register read -> ALU -> data memory -> write-back).
 // Memories are external and must read combinationally.
+// Phase 4 adds the DOT4 / TMAC custom instructions (custom_ext.sv).
 
 module core_single_cycle
 #(
-  parameter logic [31:0] RESET_PC = 32'h0000_0000
+  parameter logic [31:0] RESET_PC = 32'h0000_0000,
+  parameter bit          DOT4_EN  = 1'b1,
+  parameter bit          TMAC_EN  = 1'b1
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -43,9 +46,13 @@ module core_single_cycle
   logic [1:0] a_sel, wb_sel;
   logic       b_sel, reg_we, mem_re, mem_we;
   logic       is_branch, is_jal, is_jalr;
+  logic       is_custom;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic       reads_rd;      // no hazards in a single-cycle core: rd is just read
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [2:0] imm_type;
 
-  decoder u_dec (
+  decoder #(.DOT4_EN(DOT4_EN), .TMAC_EN(TMAC_EN)) u_dec (
     .instr     (instr),
     .alu_op    (alu_op),
     .a_sel     (a_sel),
@@ -58,6 +65,8 @@ module core_single_cycle
     .is_branch (is_branch),
     .is_jal    (is_jal),
     .is_jalr   (is_jalr),
+    .is_custom (is_custom),
+    .reads_rd  (reads_rd),
     .illegal   (illegal_instr)
   );
 
@@ -69,15 +78,17 @@ module core_single_cycle
   );
 
   // ---------------- register file ----------------
-  logic [31:0] rs1_data, rs2_data, rd_data;
+  logic [31:0] rs1_data, rs2_data, rs3_data, rd_data;
 
   regfile u_rf (
     .clk      (clk),
     .rst_n    (rst_n),
     .rs1_addr (instr[19:15]),
     .rs2_addr (instr[24:20]),
+    .rs3_addr (instr[11:7]),     // rd, read by the accumulate instructions
     .rs1_data (rs1_data),
     .rs2_data (rs2_data),
+    .rs3_data (rs3_data),
     .we       (reg_we),
     .rd_addr  (instr[11:7]),
     .rd_data  (rd_data)
@@ -100,6 +111,17 @@ module core_single_cycle
     .b  (alu_b),
     .op (alu_op),
     .y  (alu_y)
+  );
+
+  // custom instructions: rd = rd + f(rs1, rs2)
+  logic [31:0] cust_y;
+  custom_ext #(.DOT4_EN(DOT4_EN), .TMAC_EN(TMAC_EN)) u_cust (
+    .funct3 (instr[14:12]),
+    .wsel   (instr[26:25]),       // funct7[1:0]
+    .a      (rs1_data),
+    .b      (rs2_data),
+    .acc    (rs3_data),
+    .y      (cust_y)
   );
 
   logic branch_taken;
@@ -144,7 +166,7 @@ module core_single_cycle
     case (wb_sel)
       WB_MEM:  rd_data = load_data;
       WB_PC4:  rd_data = pc_plus4;
-      default: rd_data = alu_y;
+      default: rd_data = is_custom ? cust_y : alu_y;
     endcase
   end
 

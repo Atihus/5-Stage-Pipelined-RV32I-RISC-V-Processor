@@ -26,4 +26,22 @@ static inline int32_t mul32(int32_t a, int32_t b) {
     return (int32_t)r;
 }
 
+// ---------------- Phase 4 custom instructions ----------------
+// DOT4: acc + sum of four int8 x int8 products (rs1, rs2 packed 4 x int8)
+static inline int32_t dot4(int32_t acc, uint32_t a, uint32_t b) {
+    __asm__(".insn r 0x0B, 0, 0, %0, %1, %2" : "+r"(acc) : "r"(a), "r"(b));
+    return acc;
+}
+
+// TMAC: acc + sum of four (ternary weight x int8). w holds 16 ternary
+// weights (2 bits each); K (0..3, a constant) picks which byte is used.
+#define TMAC(acc, a, w, K) \
+    __asm__(".insn r 0x0B, 1, " #K ", %0, %1, %2" : "+r"(acc) : "r"(a), "r"(w))
+
+// pack four bytes into a word, byte 0 in bits [7:0]
+static inline uint32_t pack4(const int8_t *p) {
+    return (uint32_t)(uint8_t)p[0] | ((uint32_t)(uint8_t)p[1] << 8) |
+           ((uint32_t)(uint8_t)p[2] << 16) | ((uint32_t)(uint8_t)p[3] << 24);
+}
+
 #endif

@@ -33,5 +33,11 @@ int main(void) {
         for (int r = 0; r < 8; r++) { int32_t acc = 0;
             for (int i = 0; i < 64; i++) acc += x[i] * w[i]; tot += acc ^ r; }
         printf("#define EXPECT_DOT  %d\n", tot); }
+    {   int8_t x[64], w[64]; uint32_t seed = 11; int32_t tot = 0;
+        for (int i = 0; i < 64; i++) { x[i] = (int8_t)xs(&seed);
+            uint32_t t = xs(&seed) & 3u; w[i] = (t == 1u) ? 1 : (t == 2u) ? -1 : 0; }
+        for (int r = 0; r < 8; r++) { int32_t acc = 0;
+            for (int i = 0; i < 64; i++) acc += x[i] * w[i]; tot += acc ^ r; }
+        printf("#define EXPECT_TERN %d\n", tot); }
     return 0;
 }

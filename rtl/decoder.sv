@@ -2,8 +2,10 @@
 // Main control decoder: turns a 32-bit instruction into the control
 // signals that steer the datapath. Purely combinational.
 
-module decoder
-(
+module decoder #(
+  parameter bit DOT4_EN = 1'b1,     // custom instructions; disabled = illegal
+  parameter bit TMAC_EN = 1'b1
+) (
   /* verilator lint_off UNUSEDSIGNAL */
   input  logic [31:0] instr,      // register fields are decoded elsewhere
   /* verilator lint_on UNUSEDSIGNAL */
@@ -19,6 +21,8 @@ module decoder
   output logic        is_branch,
   output logic        is_jal,
   output logic        is_jalr,
+  output logic        is_custom,  // DOT4 / TMAC: result from custom_ext
+  output logic        reads_rd,   // rd is also a source (accumulate)
   output logic        illegal
 );
 
@@ -63,6 +67,8 @@ module decoder
     is_branch = 1'b0;
     is_jal    = 1'b0;
     is_jalr   = 1'b0;
+    is_custom = 1'b0;
+    reads_rd  = 1'b0;
     illegal   = 1'b0;
 
     case (opcode)
@@ -134,6 +140,18 @@ module decoder
 
       OP_SYSTEM: begin
         // ECALL / EBREAK / CSRs are not implemented in Phase 1: NOP.
+      end
+
+      OP_CUSTOM0: begin             // rd = rd + f(rs1, rs2)
+        b_sel     = B_RS2;
+        if ((DOT4_EN && funct3 == 3'b000 && funct7 == 7'b0000000) ||
+            (TMAC_EN && funct3 == 3'b001 && funct7[6:2] == 5'b00000)) begin
+          reg_we    = 1'b1;
+          is_custom = 1'b1;
+          reads_rd  = 1'b1;
+        end else begin
+          illegal   = 1'b1;
+        end
       end
 
       default: illegal = 1'b1;

@@ -17,6 +17,12 @@
 // Parameters
 //   FORWARDING  1 = full forwarding, 0 = stall on every RAW hazard
 //   BPRED       1 = 2-bit BHT + BTB, 0 = static predict-not-taken
+//   DOT4_EN     custom DOT4 instruction (custom_ext.sv); 0 = illegal
+//   TMAC_EN     custom TMAC instruction; 0 = illegal
+//
+// Phase 4: DOT4 and TMAC accumulate into rd, so rd is a third source
+// operand. It is read through a third register-file port in ID, bypassed
+// from WB, forwarded into EX like rs1/rs2, and checked by the hazard unit.
 //
 // Memory: instruction reads are combinational. Data reads are combinational
 // on a cache hit. dmem_stall (from the data cache, or tied to 0 with ideal
@@ -26,7 +32,9 @@
 module core_pipeline #(
   parameter logic [31:0] RESET_PC   = 32'h0000_0000,
   parameter bit          FORWARDING = 1'b1,
-  parameter bit          BPRED      = 1'b1
+  parameter bit          BPRED      = 1'b1,
+  parameter bit          DOT4_EN    = 1'b1,
+  parameter bit          TMAC_EN    = 1'b1
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -122,10 +130,11 @@ module core_pipeline #(
   logic [1:0] a_sel_d, wb_sel_d;
   logic       b_sel_d, reg_we_d, mem_re_d, mem_we_d;
   logic       is_branch_d, is_jal_d, is_jalr_d, illegal_d;
+  logic       is_custom_d, reads_rd_d;
   logic [2:0] imm_type_d;
   logic [31:0] imm_d;
 
-  decoder u_dec (
+  decoder #(.DOT4_EN(DOT4_EN), .TMAC_EN(TMAC_EN)) u_dec (
     .instr     (instr_d),
     .alu_op    (alu_op_d),
     .a_sel     (a_sel_d),
@@ -138,6 +147,8 @@ module core_pipeline #(
     .is_branch (is_branch_d),
     .is_jal    (is_jal_d),
     .is_jalr   (is_jalr_d),
+    .is_custom (is_custom_d),
+    .reads_rd  (reads_rd_d),
     .illegal   (illegal_d)
   );
 
@@ -148,7 +159,7 @@ module core_pipeline #(
   );
 
   logic [4:0]  rs1_d, rs2_d, rd_d;
-  logic [31:0] rf_rs1, rf_rs2, rs1_val_d, rs2_val_d;
+  logic [31:0] rf_rs1, rf_rs2, rf_rs3, rs1_val_d, rs2_val_d, rs3_val_d;
 
   assign rs1_d = instr_d[19:15];
   assign rs2_d = instr_d[24:20];
@@ -164,8 +175,10 @@ module core_pipeline #(
     .rst_n    (rst_n),
     .rs1_addr (rs1_d),
     .rs2_addr (rs2_d),
+    .rs3_addr (rd_d),          // accumulator for DOT4 / TMAC
     .rs1_data (rf_rs1),
     .rs2_data (rf_rs2),
+    .rs3_data (rf_rs3),
     .we       (reg_we_w && !freeze),   // write once, when WB advances
     .rd_addr  (rd_w),
     .rd_data  (rd_data_w)
@@ -176,11 +189,14 @@ module core_pipeline #(
   // half of the cycle, read in the second.)
   assign rs1_val_d = (reg_we_w && rd_w != 5'd0 && rd_w == rs1_d) ? rd_data_w : rf_rs1;
   assign rs2_val_d = (reg_we_w && rd_w != 5'd0 && rd_w == rs2_d) ? rd_data_w : rf_rs2;
+  assign rs3_val_d = (reg_we_w && rd_w != 5'd0 && rd_w == rd_d)  ? rd_data_w : rf_rs3;
 
   // ---------------- ID/EX ----------------
   logic        valid_e;
-  logic [31:0] pc_e, pred_npc_e, rs1_val_e, rs2_val_e, imm_e;
-  logic [4:0]  rs1_e, rs2_e, rd_e;
+  logic [31:0] pc_e, pred_npc_e, rs1_val_e, rs2_val_e, rs3_val_e, imm_e;
+  logic [4:0]  rs1_e, rs2_e, rs3_e, rd_e;   // rs3_e: rd if it is read, else x0
+  logic [1:0]  wsel_e;                      // TMAC weight byte (funct7[1:0])
+  logic        is_custom_e;
   logic [2:0]  funct3_e;
   logic [3:0]  alu_op_e;
   logic [1:0]  a_sel_e, wb_sel_e;
@@ -192,8 +208,8 @@ module core_pipeline #(
       valid_e   <= 1'b0;
       reg_we_e  <= 1'b0;  mem_re_e <= 1'b0;  mem_we_e  <= 1'b0;
       is_branch_e <= 1'b0; is_jal_e <= 1'b0; is_jalr_e <= 1'b0;
-      illegal_e <= 1'b0;
-      rd_e <= 5'b0; rs1_e <= 5'b0; rs2_e <= 5'b0;
+      illegal_e <= 1'b0; is_custom_e <= 1'b0;
+      rd_e <= 5'b0; rs1_e <= 5'b0; rs2_e <= 5'b0; rs3_e <= 5'b0;
     end else if (freeze) begin
       // hold
     end else if (bubble_e) begin
@@ -201,8 +217,8 @@ module core_pipeline #(
       valid_e   <= 1'b0;
       reg_we_e  <= 1'b0;  mem_re_e <= 1'b0;  mem_we_e  <= 1'b0;
       is_branch_e <= 1'b0; is_jal_e <= 1'b0; is_jalr_e <= 1'b0;
-      illegal_e <= 1'b0;
-      rd_e <= 5'b0; rs1_e <= 5'b0; rs2_e <= 5'b0;
+      illegal_e <= 1'b0; is_custom_e <= 1'b0;
+      rd_e <= 5'b0; rs1_e <= 5'b0; rs2_e <= 5'b0; rs3_e <= 5'b0;
     end else begin
       valid_e     <= valid_d;
       reg_we_e    <= valid_d && reg_we_d;
@@ -212,6 +228,8 @@ module core_pipeline #(
       is_jal_e    <= valid_d && is_jal_d;
       is_jalr_e   <= valid_d && is_jalr_d;
       illegal_e   <= valid_d && illegal_d;
+      is_custom_e <= valid_d && is_custom_d;
+      rs3_e       <= reads_rd_d ? rd_d : 5'd0;
       rd_e        <= rd_d;
       rs1_e       <= rs1_d;
       rs2_e       <= rs2_d;
@@ -226,6 +244,8 @@ module core_pipeline #(
       pred_npc_e <= pred_npc_d;
       rs1_val_e  <= rs1_val_d;
       rs2_val_e  <= rs2_val_d;
+      rs3_val_e  <= rs3_val_d;
+      wsel_e     <= instr_d[26:25];
       imm_e      <= imm_d;
       funct3_e   <= instr_d[14:12];
       alu_op_e   <= alu_op_d;
@@ -248,19 +268,21 @@ module core_pipeline #(
 
   assign ex_result_m = (wb_sel_m == WB_PC4) ? pc4_m : alu_y_m;
 
-  logic [1:0] fwd_a, fwd_b;
+  logic [1:0] fwd_a, fwd_b, fwd_c;
   forwarding_unit #(.ENABLE(FORWARDING)) u_fwd (
     .rs1_e    (rs1_e),
     .rs2_e    (rs2_e),
+    .rs3_e    (rs3_e),
     .rd_m     (rd_m),
     .reg_we_m (reg_we_m),
     .rd_w     (rd_w),
     .reg_we_w (reg_we_w),
     .fwd_a    (fwd_a),
-    .fwd_b    (fwd_b)
+    .fwd_b    (fwd_b),
+    .fwd_c    (fwd_c)
   );
 
-  logic [31:0] rs1_fwd, rs2_fwd;
+  logic [31:0] rs1_fwd, rs2_fwd, rs3_fwd;
   always_comb begin
     case (fwd_a)
       FWD_MEM: rs1_fwd = ex_result_m;
@@ -271,6 +293,11 @@ module core_pipeline #(
       FWD_MEM: rs2_fwd = ex_result_m;
       FWD_WB:  rs2_fwd = rd_data_w;
       default: rs2_fwd = rs2_val_e;
+    endcase
+    case (fwd_c)
+      FWD_MEM: rs3_fwd = ex_result_m;
+      FWD_WB:  rs3_fwd = rd_data_w;
+      default: rs3_fwd = rs3_val_e;
     endcase
   end
 
@@ -290,6 +317,19 @@ module core_pipeline #(
     .op (alu_op_e),
     .y  (alu_y_e)
   );
+
+  // custom instructions: rd = rd + f(rs1, rs2), all three operands forwarded
+  logic [31:0] cust_y_e, exe_y_e;
+  custom_ext #(.DOT4_EN(DOT4_EN), .TMAC_EN(TMAC_EN)) u_cust (
+    .funct3 (funct3_e),
+    .wsel   (wsel_e),
+    .a      (rs1_fwd),
+    .b      (rs2_fwd),
+    .acc    (rs3_fwd),
+    .y      (cust_y_e)
+  );
+  // EX-stage result carried to MEM (and forwarded from there)
+  assign exe_y_e = is_custom_e ? cust_y_e : alu_y_e;
 
   logic branch_taken_e;
   branch_comp u_bc (
@@ -357,7 +397,7 @@ module core_pipeline #(
 
   always_ff @(posedge clk) begin
     if (!freeze) begin
-      alu_y_m      <= alu_y_e;
+      alu_y_m      <= exe_y_e;        // ALU or custom result
       pc4_m        <= pc4_e;
       store_data_m <= rs2_fwd;        // forwarded store data
       wb_sel_m     <= wb_sel_e;

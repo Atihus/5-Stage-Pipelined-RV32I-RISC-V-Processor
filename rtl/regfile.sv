@@ -1,6 +1,8 @@
 // regfile.sv
-// 32 x 32-bit register file: two combinational read ports, one
+// 32 x 32-bit register file: three combinational read ports, one
 // synchronous write port. x0 always reads as zero.
+// The third port reads rd, which the custom accumulate instructions
+// (DOT4, TMAC) use as their third source operand.
 
 module regfile (
   input  logic        clk,
@@ -8,8 +10,10 @@ module regfile (
   // read ports
   input  logic [4:0]  rs1_addr,
   input  logic [4:0]  rs2_addr,
+  input  logic [4:0]  rs3_addr,
   output logic [31:0] rs1_data,
   output logic [31:0] rs2_data,
+  output logic [31:0] rs3_data,
   // write port
   input  logic        we,
   input  logic [4:0]  rd_addr,
@@ -28,5 +32,6 @@ module regfile (
 
   assign rs1_data = (rs1_addr == 5'd0) ? 32'b0 : regs[rs1_addr];
   assign rs2_data = (rs2_addr == 5'd0) ? 32'b0 : regs[rs2_addr];
+  assign rs3_data = (rs3_addr == 5'd0) ? 32'b0 : regs[rs3_addr];
 
 endmodule

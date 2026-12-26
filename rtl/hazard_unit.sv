@@ -19,7 +19,7 @@ module hazard_unit #(
 ) (
   // instruction in ID
   /* verilator lint_off UNUSEDSIGNAL */
-  input  logic [31:0] instr_d,     // only opcode and rs fields are needed
+  input  logic [31:0] instr_d,     // only opcode, rs and rd fields are needed
   /* verilator lint_on UNUSEDSIGNAL */
   input  logic        valid_d,
   // instruction in EX
@@ -42,19 +42,22 @@ module hazard_unit #(
   `include "rv32i_defs.svh"
 
   logic [6:0] opcode;
-  logic [4:0] rs1, rs2;
-  logic       uses_rs1, uses_rs2;
+  logic [4:0] rs1, rs2, rs3;
+  logic       uses_rs1, uses_rs2, uses_rs3;
 
   assign opcode = instr_d[6:0];
   assign rs1    = instr_d[19:15];
   assign rs2    = instr_d[24:20];
+  assign rs3    = instr_d[11:7];      // rd, read by DOT4 / TMAC (accumulate)
 
   // Only count a register as read if the instruction really reads it,
   // otherwise random bits in the rs fields cause needless stalls.
   always_comb begin
+    uses_rs3 = 1'b0;
     case (opcode)
       OP_JALR, OP_LOAD, OP_IMM:    begin uses_rs1 = 1'b1; uses_rs2 = 1'b0; end
       OP_BRANCH, OP_STORE, OP_REG: begin uses_rs1 = 1'b1; uses_rs2 = 1'b1; end
+      OP_CUSTOM0:                  begin uses_rs1 = 1'b1; uses_rs2 = 1'b1; uses_rs3 = 1'b1; end
       default:                     begin uses_rs1 = 1'b0; uses_rs2 = 1'b0; end
     endcase
   end
@@ -62,9 +65,11 @@ module hazard_unit #(
   // Does the instruction in ID read register rd, which is about to be written?
   logic dep_e, dep_m;
   assign dep_e = reg_we_e && rd_e != 5'd0 &&
-                 ((uses_rs1 && rs1 == rd_e) || (uses_rs2 && rs2 == rd_e));
+                 ((uses_rs1 && rs1 == rd_e) || (uses_rs2 && rs2 == rd_e) ||
+                  (uses_rs3 && rs3 == rd_e));
   assign dep_m = reg_we_m && rd_m != 5'd0 &&
-                 ((uses_rs1 && rs1 == rd_m) || (uses_rs2 && rs2 == rd_m));
+                 ((uses_rs1 && rs1 == rd_m) || (uses_rs2 && rs2 == rd_m) ||
+                  (uses_rs3 && rs3 == rd_m));
 
   assign load_use  = valid_d && mem_re_e && dep_e;
   assign raw_stall = !FORWARDING && valid_d && (dep_e || dep_m);

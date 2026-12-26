@@ -21,7 +21,7 @@
   localparam logic [6:0] OP_REG    = 7'b0110011;
   localparam logic [6:0] OP_FENCE  = 7'b0001111;
   localparam logic [6:0] OP_SYSTEM = 7'b1110011;
-  localparam logic [6:0] OP_CUSTOM0 = 7'b0001011; // reserved for Phase 4
+  localparam logic [6:0] OP_CUSTOM0 = 7'b0001011; // DOT4 / TMAC (custom_ext.sv)
 
   // ---------------------------------------------------------------
   // ALU operations

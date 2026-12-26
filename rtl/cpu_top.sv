@@ -8,6 +8,8 @@ module cpu_top #(
   parameter logic [31:0] RESET_PC     = 32'h0000_0000,
   parameter bit          FORWARDING   = 1'b1,
   parameter bit          BPRED        = 1'b1,
+  parameter bit          DOT4_EN      = 1'b1,
+  parameter bit          TMAC_EN      = 1'b1,
   parameter bit          DCACHE_EN    = 1'b1,
   parameter int          DCACHE_LINES = 64
 ) (
@@ -36,7 +38,9 @@ module cpu_top #(
   core_pipeline #(
     .RESET_PC   (RESET_PC),
     .FORWARDING (FORWARDING),
-    .BPRED      (BPRED)
+    .BPRED      (BPRED),
+    .DOT4_EN    (DOT4_EN),
+    .TMAC_EN    (TMAC_EN)
   ) u_core (
     .clk           (clk),
     .rst_n         (rst_n),

@@ -6,7 +6,8 @@
 #                    default fwd_bp; add VCD=1 for waveforms, TRACE=1 for a trace)
 #   make bench       CPI table for the benchmarks on every configuration
 #   make lint        Verilator lint with all warnings on
-#   make synth       Yosys generic synthesis + cell count
+#   make synth       Yosys generic synthesis + cell count (TOP=cpu_top etc.)
+#   make custom-cost area and gate depth with DOT4 / TMAC each on or off
 #   make clean
 #
 # macOS (Homebrew) toolchain prefix is riscv64-elf-.
@@ -29,6 +30,7 @@ RTL := rtl/alu.sv \
        rtl/decoder.sv \
        rtl/branch_comp.sv \
        rtl/lsu.sv \
+       rtl/custom_ext.sv \
        rtl/core_single_cycle.sv \
        rtl/forwarding_unit.sv \
        rtl/hazard_unit.sv \
@@ -59,6 +61,9 @@ cfg_flags = $(if $(filter single,$(1)),,-DPIPELINE \
 # ma_data tests misaligned access, which this core does not support.
 SKIP  := fence_i ma_data
 TESTS := $(filter-out $(SKIP),$(basename $(notdir $(wildcard $(RVTESTS_DIR)/isa/rv32ui/*.S))))
+# our own directed tests (DOT4 / TMAC), same pass/fail convention
+OWN_TESTS := $(basename $(notdir $(wildcard sw/tests/*.S)))
+TESTS += $(OWN_TESTS)
 
 CFLAGS := -march=rv32i -mabi=ilp32 -static -nostdlib -nostartfiles -Wl,--no-warn-rwx-segments \
           -T sw/link.ld -I sw/env -I $(RVTESTS_DIR)/isa/macros/scalar
@@ -66,7 +71,7 @@ CFLAGS := -march=rv32i -mabi=ilp32 -static -nostdlib -nostartfiles -Wl,--no-warn
 IVFLAGS := -g2012 -Wall -Wno-timescale -Wno-sensitivity-entire-vector -I rtl
 
 .SECONDARY:
-.PHONY: all unit test run bench lint synth riscv-tests clean
+.PHONY: all unit test run bench lint synth custom-cost riscv-tests clean
 all: unit test bench
 
 # ---------------- fetch the official tests ----------------
@@ -88,18 +93,29 @@ $(BUILD)/tb_alu.vvp: rtl/rv32i_defs.svh rtl/alu.sv tb/tb_alu.sv | $(BUILD)
 $(BUILD)/tb_regfile.vvp: rtl/regfile.sv tb/tb_regfile.sv | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -o $@ $(filter %.sv,$^)
 
+$(BUILD)/tb_custom_ext.vvp: rtl/custom_ext.sv tb/tb_custom_ext.sv | $(BUILD)
+	$(IVERILOG) $(IVFLAGS) -o $@ $^
+
 $(BUILD)/tb_dcache_%.vvp: rtl/l1_dcache.sv tb/main_mem.sv tb/tb_dcache.sv | $(BUILD)
 	$(IVERILOG) $(IVFLAGS) -s tb_dcache -Ptb_dcache.CACHE_EN=$* -o $@ $^
 
-unit: $(BUILD)/tb_alu.vvp $(BUILD)/tb_regfile.vvp $(BUILD)/tb_dcache_1.vvp $(BUILD)/tb_dcache_0.vvp
+unit: $(BUILD)/tb_alu.vvp $(BUILD)/tb_regfile.vvp $(BUILD)/tb_custom_ext.vvp $(BUILD)/tb_dcache_1.vvp $(BUILD)/tb_dcache_0.vvp
 	$(VVP) -n $(BUILD)/tb_alu.vvp
 	$(VVP) -n $(BUILD)/tb_regfile.vvp
+	$(VVP) -n $(BUILD)/tb_custom_ext.vvp
 	$(VVP) -n $(BUILD)/tb_dcache_1.vvp
 	$(VVP) -n $(BUILD)/tb_dcache_0.vvp
 
 # ---------------- test programs ----------------
 $(BUILD)/tests/%.elf: $(RVTESTS_DIR)/isa/rv32ui/%.S sw/env/riscv_test.h sw/link.ld | $(BUILD)/tests
 	$(CC) $(CFLAGS) $< -o $@
+
+$(BUILD)/tests/%.elf: sw/tests/%.S sw/env/riscv_test.h sw/link.ld | $(BUILD)/tests
+	$(CC) $(CFLAGS) $< -o $@
+
+# regenerate the DOT4 / TMAC directed test (expected values computed in Python)
+sw/tests/custom.S: scripts/gen_custom_test.py
+	$(PYTHON) $< > $@
 
 $(BUILD)/tests/%.hex: $(BUILD)/tests/%.elf scripts/bin2hex.py
 	$(OBJCOPY) -O binary $< $(@:.hex=.bin)
@@ -125,7 +141,7 @@ run: $(BUILD)/sim_$(CORE).vvp $(BUILD)/tests/$(T).hex
 	$(VVP) -n $(BUILD)/sim_$(CORE).vvp +HEX=$(BUILD)/tests/$(T).hex $(if $(VCD),+VCD) $(if $(TRACE),+TRACE)
 
 # ---------------- C benchmarks ----------------
-BENCHES := sort crc32 listwalk dot
+BENCHES := sort crc32 listwalk dot dot4 tmac_base tmac
 
 BCFLAGS := -O2 -march=rv32i -mabi=ilp32 -static -nostdlib -nostartfiles \
            -ffreestanding -fno-builtin -fno-tree-loop-distribute-patterns \
@@ -149,6 +165,9 @@ lint:
 synth: | $(BUILD)
 	yosys -q -p "read_verilog -sv -I rtl $(RTL); synth -top $(TOP); tee -o $(BUILD)/synth_$(TOP).txt stat"
 	@tail -n 40 $(BUILD)/synth_$(TOP).txt
+
+custom-cost: | $(BUILD)
+	@$(PYTHON) scripts/custom_cost.py $(BUILD) $(RTL)
 
 $(BUILD) $(BUILD)/tests $(BUILD)/bench:
 	mkdir -p $@

@@ -3,3 +3,4 @@
 #define EXPECT_CRC  0xad140dccu
 #define EXPECT_LIST 0x0001eca4u
 #define EXPECT_DOT  43740
+#define EXPECT_TERN -996

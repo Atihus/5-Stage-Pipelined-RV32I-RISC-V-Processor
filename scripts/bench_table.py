@@ -87,6 +87,22 @@ def main() -> None:
             print(f"  {b:<9}  {c:<8}  {n:>8}  {r['miss']:>6}  {rate:>8.1f}%  "
                   f"{r['writeback']:>10}  {r['stall_cycles']:>9}  {amat:>6.2f}  {r['cycles']:>7}  {sp:>6.2f}x")
 
+    # custom instructions: baseline vs the version using DOT4 / TMAC
+    pairs = [(base, new) for base, new in (("dot", "dot4"), ("tmac_base", "tmac"))
+             if base in benches and new in benches]
+    if pairs:
+        print(f"\nCustom instructions (whole program, including data setup; same result,")
+        print(f"checked against the host reference)\n")
+        print(f"  {'kernel':<22}  {'config':<8}  {'baseline instr':>14}  {'custom instr':>12}  "
+              f"{'baseline cyc':>12}  {'custom cyc':>10}  {'speedup':>7}")
+        for base, new in pairs:
+            for c in ("fwd_bp", "cache"):
+                rb, rn = results[(base, c)], results[(new, c)]
+                sp = rb["cycles"] / rn["cycles"] if rn["cycles"] else 0.0
+                name = f"{base} -> {new}"
+                print(f"  {name:<22}  {c:<8}  {rb['instr']:>14}  {rn['instr']:>12}  "
+                      f"{rb['cycles']:>12}  {rn['cycles']:>10}  {sp:>6.2f}x")
+
     # sanity: the same program must retire the same instructions on every core
     problems = [b for b in benches
                 if len({results[(b, c)]["instr"] for c, _ in CONFIGS}) != 1
